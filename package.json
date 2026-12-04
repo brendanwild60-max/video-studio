@@ -1,0 +1,12 @@
+{
+  "name": "video-studio",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "preview": "node engines/canvas2d/serve.mjs 5173",
+    "render": "node engines/canvas2d/render.mjs"
+  },
+  "dependencies": {
+    "puppeteer-core": "^25.17.0"
+  }
+}

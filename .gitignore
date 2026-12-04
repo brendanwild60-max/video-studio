@@ -1,0 +1,11 @@
+node_modules/
+__pycache__/
+models/
+videos/
+voice-samples/
+projects/*/voice.wav
+projects/*/chunks/
+projects/*/snaps/
+projects/*/notes.md
+*.mp4
+*.wav

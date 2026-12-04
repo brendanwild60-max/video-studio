@@ -1,0 +1,135 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Studio preview</title>
+<style>
+  html, body { margin: 0; background: #111; color: #ddd; font: 14px system-ui, sans-serif; }
+  body.render { background: #000; }
+  body.render #ui { display: none; }
+  #wrap { display: flex; gap: 12px; padding: 12px; }
+  #stage { flex: 1; min-width: 0; }
+  canvas { width: 100%; aspect-ratio: 16 / 9; background: #000; display: block; }
+  body.render canvas { width: 1920px; height: 1080px; }
+  #bar { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+  #seek { flex: 1; }
+  button { background: #2a2f38; color: #eee; border: 0; padding: 6px 12px; border-radius: 4px; cursor: pointer; }
+  #side { width: 320px; display: flex; flex-direction: column; gap: 8px; }
+  #notes { list-style: none; padding: 0; margin: 0; overflow: auto; max-height: 70vh; }
+  #notes li { background: #1c2028; padding: 6px 8px; margin-bottom: 4px; border-radius: 4px; cursor: pointer; }
+  #notes li b { color: #ffd27a; margin-right: 6px; }
+  #note { width: 100%; box-sizing: border-box; padding: 6px; background: #1c2028; color: #eee; border: 1px solid #333; }
+  .hint { color: #888; font-size: 12px; }
+  @media (max-width: 900px) { #wrap { flex-direction: column; } #side { width: auto; } #notes { max-height: 40vh; } }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="stage">
+    <canvas id="c" width="1920" height="1080"></canvas>
+    <div id="ui">
+      <div id="bar">
+        <button id="play">Play</button>
+        <input id="seek" type="range" min="0" max="1000" value="0">
+        <span id="time">0.00</span>
+      </div>
+      <div class="hint">Space play/pause · ←/→ 1 frame · Shift+←/→ 1 s · N add note at this time</div>
+    </div>
+  </div>
+  <div id="side" class="ui-side">
+    <b id="title"></b>
+    <input id="note" placeholder="Note at current time, Enter to save">
+    <ul id="notes"></ul>
+    <span class="hint" id="saved"></span>
+  </div>
+</div>
+<script src="/engines/canvas2d/engine.js"></script>
+<script>
+(async () => {
+  const qs = new URLSearchParams(location.search);
+  const p = qs.get('p');
+  const render = qs.has('render');
+  if (render) { document.body.classList.add('render'); document.getElementById('side').style.display = 'none'; }
+  const proj = await loadProject(p);
+  const canvas = document.getElementById('c');
+
+  if (render) {
+    // Renderer API: draw a frame and hand back PNG bytes as base64.
+    window.__duration = proj.duration;
+    window.__cues = proj.cues;
+    window.__frame = (t) => { proj.draw(t); return canvas.toDataURL('image/png').slice(22); };
+    // Thumbnail: scenes may define SCENE.thumb(ctx, cues)
+    window.__thumb = () => {
+      if (!window.SCENE.thumb) return null;
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; VS.tags.begin();
+      window.SCENE.thumb(ctx, proj.cues); VS.tags.flush(ctx);
+      return canvas.toDataURL('image/png').slice(22);
+    };
+    window.__ready = true;
+    return;
+  }
+
+  document.getElementById('title').textContent = p;
+  const audio = new Audio(proj.audioUrl);
+  const seek = document.getElementById('seek'), timeEl = document.getElementById('time'), playBtn = document.getElementById('play');
+  let t = 0, playing = false, t0 = 0, wall0 = 0;
+  const setT = (v) => { t = VS.clamp(v, 0, proj.duration); if (playing) { t0 = t; wall0 = performance.now(); } audio.currentTime = Math.min(t, audio.duration || t); };
+  const play = () => { playing = true; t0 = t; wall0 = performance.now(); if (t < (audio.duration || 0)) { audio.currentTime = t; audio.play(); } playBtn.textContent = 'Pause'; };
+  const pause = () => { playing = false; audio.pause(); playBtn.textContent = 'Play'; };
+  playBtn.onclick = () => (playing ? pause() : play());
+  seek.oninput = () => setT((seek.value / 1000) * proj.duration);
+
+  function loop() {
+    if (playing) {
+      // audio is the clock while it plays; wall clock covers the tail after the voice ends
+      t = !audio.paused && !audio.ended ? audio.currentTime : t0 + (performance.now() - wall0) / 1000;
+      if (t >= proj.duration) { t = proj.duration; pause(); }
+    }
+    proj.draw(t);
+    seek.value = (t / proj.duration) * 1000;
+    timeEl.textContent = `${t.toFixed(2)} / ${proj.duration.toFixed(2)}`;
+    requestAnimationFrame(loop);
+  }
+  loop();
+
+  // Notes, saved to projects/<name>/notes.md through serve.mjs
+  const notes = [];
+  try {
+    const md = await fetch(`/${p}/notes.md`, { cache: 'no-store' }).then((r) => (r.ok ? r.text() : ''));
+    for (const m of md.matchAll(/^- \[ \] (\d+\.\d+)s: (.*)$/gm)) notes.push({ t: +m[1], text: m[2] });
+  } catch {}
+  const list = document.getElementById('notes'), input = document.getElementById('note'), saved = document.getElementById('saved');
+  const save = async () => {
+    const md = `# Review notes for ${p}\n\nFix each note, then tick it. Repeated problems go into the skill's mistakes log.\n\n` +
+      notes.sort((a, b) => a.t - b.t).map((n) => `- [ ] ${n.t.toFixed(2)}s: ${n.text}`).join('\n') + '\n';
+    const r = await fetch(`/notes?p=${encodeURIComponent(p)}`, { method: 'POST', body: md });
+    saved.textContent = r.ok ? `saved ${notes.length} notes to ${p}/notes.md` : 'save failed';
+  };
+  const show = () => {
+    list.innerHTML = '';
+    for (const n of notes) {
+      const li = document.createElement('li');
+      li.innerHTML = `<b>${n.t.toFixed(2)}s</b>`;
+      li.append(n.text);
+      li.onclick = () => { pause(); setT(n.t); };
+      li.oncontextmenu = (e) => { e.preventDefault(); notes.splice(notes.indexOf(n), 1); show(); save(); };
+      list.appendChild(li);
+    }
+  };
+  show();
+  input.onkeydown = (e) => {
+    if (e.key === 'Enter' && input.value.trim()) { notes.push({ t, text: input.value.trim() }); input.value = ''; show(); save(); input.blur(); }
+    if (e.key === 'Escape') input.blur();
+    e.stopPropagation();
+  };
+  document.onkeydown = (e) => {
+    if (e.key === ' ') { e.preventDefault(); playing ? pause() : play(); }
+    else if (e.key === 'n' || e.key === 'N') { e.preventDefault(); pause(); input.focus(); }
+    else if (e.key === 'ArrowRight') { pause(); setT(t + (e.shiftKey ? 1 : 1 / VS.FPS)); }
+    else if (e.key === 'ArrowLeft') { pause(); setT(t - (e.shiftKey ? 1 : 1 / VS.FPS)); }
+  };
+})();
+</script>
+</body>
+</html>
